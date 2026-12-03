@@ -111,6 +111,26 @@ The hook will be called with the arguments passed to `mpv-start'."
 (defvar mpv--process nil)
 (defvar mpv--queue nil)
 
+;; support multiple mpv instances by creating an mpv-context and
+;; wrapping your calls within a wiith-mpv-context.
+(cl-defstruct mpv-context process queue tmpdir)
+(cl-defmacro with-mpv-context (ctx &body body)
+  (declare (indent 1))
+  (let ((ctx-var (gensym)))
+    `(let* ((,ctx-var ,ctx)
+	    (mpv--process (mpv-context-process ,ctx-var))
+	    (mpv--queue (mpv-context-queue ,ctx-var))
+	    (temporary-file-directory (mpv-context-tmpdir ,ctx-var)))
+       (files--ensure-directory temporary-file-directory)
+       ,@body)))
+(defvar $mpv-alt-ctx (make-mpv-context :tmpdir "/tmp/mpv-alt-context/"))
+
+(when nil
+  (with-mpv-context $mpv-alt-ctx
+		    (mpv-play "/tmp/Wieniawski-1.mp4"))
+  )
+
+
 (defun mpv-live-p ()
   "Return non-nil if connected to a running mpv."
   (and mpv--queue (eq (process-status (tq-process mpv--queue)) 'open)))
@@ -154,7 +174,7 @@ prepended to ARGS."
   (let ((socket (make-temp-name
                  (expand-file-name "mpv-" temporary-file-directory))))
     (with-current-buffer (get-buffer-create "*mpv*")
-      (erase-buffer)
+      ;;(erase-buffer)
       (setq buffer-undo-list t)
       (setq mpv--process
 	    (apply #'start-process "mpv-player" (current-buffer) mpv-executable
@@ -167,15 +187,17 @@ prepended to ARGS."
       (ansi-color-for-comint-mode-on))
     (set-process-sentinel
      mpv--process
-     (lambda (process _event)
-       (when (memq (process-status process) '(exit signal))
-         (mpv-kill)
-         (when (file-exists-p socket)
-           (condition-case ()
-               (delete-file socket)
-             (file-error
-              (message "Failed to clean up mpv socket %s" socket))))
-         (run-hooks 'mpv-on-exit-hook))))
+     (let ((ctx (make-mpv-context  :process mpv--process :queue mpv--queue :tmpdir temporary-file-directory)))
+       (lambda (process _event)
+	 (with-mpv-context ctx
+	   (when (memq (process-status process) '(exit signal))
+	     (mpv-kill)
+             (when (file-exists-p socket)
+               (condition-case ()
+		   (delete-file socket)
+		 (file-error
+		  (message "Failed to clean up mpv socket %s" socket))))
+             (run-hooks 'mpv-on-exit-hook))))))
     (with-timeout
         (mpv-start-timeout (mpv-kill)
                            (error "Failed to connect to mpv"))
